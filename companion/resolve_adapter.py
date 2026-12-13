@@ -206,11 +206,10 @@ def source_frame_range(source_start, offset, length, source_fps, source_frames):
     start = round((source_start + offset) * source_fps)
     if start < 0 or start >= source_frames:
         raise ValueError(f"Source position {source_start + offset:.3f}s is outside the video")
-    # Resolve's inclusive endFrame produces a timeline item up to two frames
-    # shorter than the nominal duration when a 23.976 source enters a 30 fps
-    # timeline. One extra source frame covers the cut without a black gap.
-    count = min(source_frames - start, max(1, math.ceil(length * source_fps) + 1))
-    return start, start + count - 1
+    # AppendToTimeline uses an exclusive endFrame. In particular, a baked
+    # 30-frame shot must pass [0, 30) to occupy all 30 timeline frames.
+    end = min(source_frames, start + max(1, math.ceil(length * source_fps - 1e-7)))
+    return start, end
 
 
 def source_luma(path):
@@ -518,9 +517,17 @@ def render(clips, audio_path, output_path, width, height, fps, options, project_
             if cancel.is_set():
                 raise InterruptedError("Timeline build cancelled")
             source = items[media_key(clip.path)]
-            start, end = source_frame_range(clip.source_start, offset, length,
-                                            source_rates[clip.path], source_frames[clip.path])
             at = round(record_start * fps)
+            if clip.transition_overlay or (options.get("creativePrepared") and options.get("transitionsManaged")):
+                # Baked media and timeline use the same fps. Round absolute
+                # boundaries exactly as the shot encoder does, including face slices.
+                start = at - round(clip.record_start * fps)
+                end = min(source_frames[clip.path], start + round((record_start + length) * fps) - at)
+                if end <= start:
+                    return
+            else:
+                start, end = source_frame_range(clip.source_start, offset, length,
+                                                source_rates[clip.path], source_frames[clip.path])
             entry = {"mediaPoolItem": source, "startFrame": start, "endFrame": end,
                      "recordFrame": at, "trackIndex": track_index, "mediaType": 1}
             result = media_pool.AppendToTimeline([entry])
@@ -646,7 +653,7 @@ def render(clips, audio_path, output_path, width, height, fps, options, project_
                                       main_tracks * 3 + track)
         audio_item = items[media_key(audio_path)]
         result = media_pool.AppendToTimeline([{"mediaPoolItem": audio_item, "startFrame": 0,
-                                               "endFrame": max(1, round(max(c.record_start + c.duration for c in clips) * fps)) - 1,
+                                               "endFrame": max(1, round(max(c.record_start + c.duration for c in clips) * fps)),
                                                "recordFrame": 0, "trackIndex": 1, "mediaType": 2}])
         if not result:
             raise RuntimeError("Resolve could not place the final audio mix")

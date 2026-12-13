@@ -7,7 +7,7 @@ import statistics
 
 class BeatGrid(list):
     def __init__(self, beats, bars=(), phrases=(), tempo=0.0, meter=4, confidence=0.0,
-                 strengths=(), energy=(), sections=(), bands=()):
+                 strengths=(), energy=(), sections=(), bands=(), transients=()):
         super().__init__(beats)
         self.bars = tuple(bars)
         self.phrases = tuple(phrases)
@@ -18,6 +18,7 @@ class BeatGrid(list):
         self.energy = tuple(energy)
         self.sections = tuple(sections)
         self.bands = tuple(bands)
+        self.transients = tuple(transients)
 
     def energy_at(self, at):
         if not self.energy:
@@ -50,6 +51,7 @@ def analyze_music(song, start, end, run, cancel=None, meter="auto"):
         raise ValueError("Song duration must be positive")
     sample_rate, hop, frame_length = 11025, 256, 1024
     beat_times, accents, energy, bands = [], [], [], []
+    transients = []
     cursor = 0.0
     while cursor < duration:
         if cancel is not None and cancel.is_set():
@@ -67,6 +69,7 @@ def analyze_music(song, start, end, run, cancel=None, meter="auto"):
             # Chunked FFTs keep a five-minute window below ~50 MB of working data.
             envelope = []
             previous = None
+            flux_bands = []
             window = np.hanning(frame_length).astype(np.float32)
             total = 1 + (len(samples) - frame_length) // hop
             for first in range(0, total, 512):
@@ -76,6 +79,8 @@ def analyze_music(song, start, end, run, cancel=None, meter="auto"):
                 if previous is not None:
                     spectrum = np.vstack((previous, spectrum))
                 flux = np.maximum(0, np.diff(spectrum, axis=0))
+                flux_bands.append(np.stack([flux[:, a:b].mean(axis=1)
+                                            for a, b in ((1, 24), (24, 180), (180, 513))], axis=1))
                 for offset in range(0, len(flux), 8):
                     bands.append((cursor + (first + offset) * hop / sample_rate,
                                   *[float(flux[offset, a:b].mean()) for a, b in ((1, 24), (24, 180), (180, 513))]))
@@ -83,6 +88,31 @@ def analyze_music(song, start, end, run, cancel=None, meter="auto"):
                                  + flux[:, 180:].mean(axis=1) * 0.5).tolist())
                 previous = spectrum[-1:]
             onset = np.asarray(envelope, dtype=np.float32)
+            # Keep off-grid attacks too. The timing of the FFT window start
+            # leads the sound, so refine each peak with the local waveform.
+            raw_bands = np.concatenate(flux_bands)
+            floor = np.median(raw_bands, axis=0)
+            spread = np.percentile(raw_bands, 98, axis=0) - floor
+            norm = np.clip((raw_bands - floor) / np.maximum(spread, .015), 0, 1.5)
+            peaks = np.maximum.reduce(norm, axis=1)
+            for j in range(1, len(peaks) - 1):
+                if peaks[j] < .42 or peaks[j] < peaks[j-1] or peaks[j] <= peaks[j+1]:
+                    continue
+                # Find the sharpest increase of RMS near the leading edge.
+                pos = (j + 1) * hop
+                block = samples[pos:pos + frame_length].reshape(16, -1)
+                levels = np.sqrt(np.mean(block * block, axis=1))
+                edge = int(np.argmax(np.diff(levels))) + 1
+                offset = edge * (frame_length // 16) if levels[edge] - levels[edge-1] > levels.max() * .12 else frame_length // 2
+                at = cursor + (pos + offset) / sample_rate
+                event = (at, *map(float, norm[j]))
+                if at >= duration:
+                    continue
+                if transients and at - transients[-1][0] < .092:
+                    if max(event[1:]) > max(transients[-1][1:]):
+                        transients[-1] = event
+                else:
+                    transients.append(event)
             onset = np.maximum(0, onset - np.median(onset))
             if onset.max(initial=0) > 0:
                 onset = onset / onset.max()
@@ -149,4 +179,4 @@ def analyze_music(song, start, end, run, cancel=None, meter="auto"):
             if not sections or at - sections[-1] >= 4:
                 sections.append(at)
     return BeatGrid([0.0, *beat_times, duration], bars, phrases, tempo, chosen_meter, confidence,
-                    zip(beat_times, accents), energy, sections, bands)
+                    zip(beat_times, accents), energy, sections, bands, transients)

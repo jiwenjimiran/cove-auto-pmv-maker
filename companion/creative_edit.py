@@ -10,9 +10,11 @@ import math
 import subprocess
 import threading
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
 from engine import run, probe
+import overdrive
 from creative_pixels import (affine_motion, anamorphic, glow, interpolate, light_rays,
                              optical_flow_pair, outline_echo, person_mask, replace_sky,
                              sky_mask, swirly_bokeh, video_call, ease)
@@ -21,11 +23,14 @@ FEATURES = ("automaticPacing", "beatPunch", "cameraDrift", "impactRecoil", "spee
             "motionEcho", "highlightBloom", "rgbSplit", "freezeAccents", "smartFraming",
             "actionSync", "motionMatching", "colorPolish", "slideTransitions", "zoomTransitions",
             "shakeTransitions", "blurTransitions", "smoothMorph", "swirlyBokeh", "anamorphicFlares",
-            "lightRays", "outlineEcho", "superSlowMotion", "videoCall", "skyReplacement")
+            "lightRays", "outlineEcho", "superSlowMotion", "videoCall", "skyReplacement",
+            *overdrive.LOOKS, *overdrive.WIPES)
 OPTIONAL_FEATURES = ("videoCall", "skyReplacement")
 
 
 def enabled(options, key):
+    if key in overdrive.LOOKS or key in overdrive.WIPES:
+        return overdrive.active(options, key)
     return options.get(key, key not in OPTIONAL_FEATURES) is not False
 
 
@@ -121,7 +126,13 @@ def direct(clips, beats, options, cancel=None, progress=None):
     decisions, accent_number = {}, int(options.get("randomSeed") or 0) % max(1, len(vocabulary))
     style = options.get("style", "rhythmic-polish")
     strength = {"subtle": .5, "bold": 1.0, "max": 1.3}.get(options.get("effectIntensity", "bold"), 1.0)
-    cooldown = {"cinematic": 1.4, "rhythmic-polish": .8, "high-energy": .5}.get(style, .8)
+    cooldown = {"cinematic": 1.4, "rhythmic-polish": .8, "high-energy": .5, "overdrive": .34}.get(style, .8)
+    intense = style == "overdrive"
+    if intense:
+        import random
+        rng = random.Random(int(options.get("randomSeed") or 0))
+        score = overdrive.Score(beats)
+        recent_motion, recent_looks = [], []
     for serial, (index, clip) in enumerate(ordered):
         cue = cues[(clip.path, clip.source_start, clip.duration)]
         energy = beats.energy_at(clip.record_start) if hasattr(beats, "energy_at") else .5
@@ -133,15 +144,35 @@ def direct(clips, beats, options, cancel=None, progress=None):
         hits = [hit for hit in hits if hit[1] >= .25]
         if clip.accent and (not hits or hits[0][0] > .12):
             hits.insert(0, (0.0, max(.65, energy)))
+        if intense:
+            attacks = score.between(clip.record_start, clip.record_start + clip.duration)
+            hits = [(t - clip.record_start, weight) for t, weight, _, main, _ in attacks
+                    if main or weight >= .68]
+            if clip.accent and energy >= .3 and (not hits or hits[0][0] > .11):
+                hits.insert(0, (0., max(.7, energy)))
         dominant = None
         if vocabulary and leader and not clip.underlay and hits and clip.record_start - last_accent >= cooldown:
-            dominant = vocabulary[accent_number % len(vocabulary)]
+            if intense:
+                # Aim the velocity valley at the strongest usable interior hit.
+                hits.sort(key=lambda hit: -hit[1])
+                motion = cue["motion"]
+                candidates = [key for key in vocabulary if key not in ("speedRamps", "superSlowMotion", "freezeAccents")
+                              or (clip.expansion_from is None and motion >= .2 and clip.duration >= .65)]
+                favored = (("speedRamps", "superSlowMotion", "motionEcho") if motion > 1.1 else
+                           ("beatPunch", "impactRecoil") if energy > .7 else ("rgbSplit", "motionEcho"))
+                dominant = overdrive.choose(candidates, favored, recent_motion, rng)
+            else:
+                dominant = vocabulary[accent_number % len(vocabulary)]
             accent_number += 1
             if dominant in ("speedRamps", "superSlowMotion", "freezeAccents") and (clip.expansion_from is not None or cue["motion"] < .2):
                 dominant = "beatPunch" if enabled(options, "beatPunch") else None
             if dominant:
                 last_accent = clip.record_start
         look = looks[serial % len(looks)] if looks and leader and not clip.underlay else None
+        if intense and look:
+            # Dense hit overlays carry the peaks. Leave room for the base shot.
+            available = [key for key in looks if key != "lightRays" or cue["luma"] < 130]
+            look = overdrive.choose(available, (), recent_looks, rng) if serial % 3 != 1 else None
         if look == "skyReplacement" and cue["motion"] > 1.2:
             look = None
         decisions[index] = {"dominant": dominant, "look": look, "hits": hits, "energy": energy,
@@ -154,16 +185,29 @@ def direct(clips, beats, options, cancel=None, progress=None):
                             "direction": 1 if cue["direction"] >= 0 else -1,
                             "knots": ([(0, 0), (clip.duration, clip.duration)] if clip.underlay or clip.expansion_from is not None
                                       else time_knots(clip.duration, hits, cue, options, dominant))}
-    return result, [decisions[i] for i in range(len(result))]
+    plans = [decisions[i] for i in range(len(result))]
+    if intense:
+        overdrive.assign(result, plans, beats, options)
+    return result, plans
 
 
 def pulse(at, hits):
     return max((strength * math.exp(-(at - t) / .13) for t, strength in hits if 0 <= at - t < .65), default=0)
 
 
+@lru_cache(maxsize=64)
+def _polish_curve(luma, style):
+    """Build the shot's exact channel curve once, instead of float RGB copies per frame."""
+    import numpy as np
+    gain = max(.87, min(1.14, 115 / max(40, luma)))
+    ramp = np.arange(256, dtype=np.float32).reshape(-1, 1, 1)
+    values = np.clip((ramp / 255 * gain - .5) * 1.045 + .5, 0, 1)
+    palette = {"cinematic": (.99, 1, 1.012), "high-energy": (1.012, 1, .995)}.get(style, (1, 1, 1))
+    return (np.clip(values * np.asarray(palette), 0, 1) * 255).astype(np.uint8)
+
+
 def image_effect(frame, at, duration, plan, center=.5, previous=None):
     import cv2
-    import numpy as np
     strength = plan["strength"]
     power = pulse(at, plan["hits"]) * strength
     dominant, look = plan["dominant"], plan.get("look")
@@ -203,10 +247,7 @@ def image_effect(frame, at, duration, plan, center=.5, previous=None):
         out[:, offset:, 2] = out[:, :-offset, 2].copy()
         out[:, :-offset, 0] = out[:, offset:, 0].copy()
     if plan["color"]:
-        gain = max(.87, min(1.14, 115 / max(40, plan["cue"]["luma"])))
-        values = np.clip((out.astype(np.float32) / 255 * gain - .5) * 1.045 + .5, 0, 1)
-        palette = {"cinematic": (.99, 1, 1.012), "high-energy": (1.012, 1, .995)}.get(plan.get("palette"), (1, 1, 1))
-        out = (np.clip(values * np.asarray(palette), 0, 1) * 255).astype(np.uint8)
+        out = cv2.LUT(out, _polish_curve(plan["cue"]["luma"], plan.get("palette")))
     # A persistent soft glow, with the beat adding emphasis rather than being
     # the only time glow is visible.
     if plan["bloom"]:
@@ -219,11 +260,18 @@ def image_effect(frame, at, duration, plan, center=.5, previous=None):
         out = outline_echo(out, min(1, .25 + power))
     elif look == "videoCall":
         out = video_call(out, ease(min(at, duration - at) / .18))
-    return out
+    return overdrive.finish_frame(out, plan, at, center, previous)
 
 
 def _audio_filter(knots):
     """Apply the identical piecewise time map to source sound, including holds."""
+    # Adjacent constant-rate spans need only one atempo filter. A straight
+    # 65-point map used to run the same audio through 64 separate stretchers.
+    compact = [knots[0]]
+    for a, b, c in zip(knots, knots[1:], knots[2:]):
+        if not math.isclose((b[1]-a[1]) / (b[0]-a[0]), (c[1]-b[1]) / (c[0]-b[0]), abs_tol=1e-8):
+            compact.append(b)
+    knots = compact + [knots[-1]]
     filters, labels = [], []
     for i, ((t0, s0), (t1, s1)) in enumerate(zip(knots, knots[1:])):
         duration = t1 - t0
@@ -262,12 +310,18 @@ def prepare_creative_clips(clips, plans, options, folder, fps, cancel, progress)
     for index, (clip, plan) in enumerate(zip(clips, plans)):
         if cancel.is_set():
             raise InterruptedError("Effects cancelled")
-        key = json.dumps([clip.path, clip.source_start, clip.duration, plan], sort_keys=True)
+        count = max(1, round((clip.record_start + clip.duration) * fps) - round(clip.record_start * fps))
+        key = json.dumps([clip.path, clip.source_start, clip.duration, clip.crop_center, clip.face_track, clip.accent, clip.mirrored, clip.underlay, clip.pane, count, plan], sort_keys=True)
         if key in cache and not clip.face_track:
             result.append(replace(clip, path=cache[key], source_start=0))
             continue
-        progress(40 + 10 * index / max(1, len(clips)), f"Animating shot {index + 1}/{len(clips)}: {plan['dominant'] or 'polish'} + {plan.get('look') or 'glow'}")
-        info = probe(clip.path)
+        labels = [plan["dominant"], plan.get("look"), plan.get("grade"), plan.get("section")]
+        description = " + ".join(filter(None, labels)) or "polish"
+        progress(40 + 10 * index / max(1, len(clips)), f"Animating shot {index + 1}/{len(clips)}: {description}")
+        audio = options.get("sourceAudio", "mixed")
+        need_audio = not clip.mirrored and not clip.underlay and (
+            audio == "all" or audio == "mixed" and clip.pane == 0 and clip.accent)
+        has_audio = need_audio and any(stream["codec_type"] == "audio" for stream in probe(clip.path)["streams"])
         capture = cv2.VideoCapture(clip.path)
         source_fps = capture.get(cv2.CAP_PROP_FPS)
         if not capture.isOpened() or source_fps <= 0:
@@ -283,7 +337,6 @@ def prepare_creative_clips(clips, plans, options, folder, fps, cancel, progress)
         silent = folder / f"shot-{index:05d}-silent.mp4"
         target = folder / f"shot-{index:05d}.mp4"
         error_path = folder / f"shot-{index:05d}.log"
-        count = max(1, round((clip.record_start + clip.duration) * fps) - round(clip.record_start * fps))
         command = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
                    "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "16",
                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(silent)]
@@ -345,7 +398,7 @@ def prepare_creative_clips(clips, plans, options, folder, fps, cancel, progress)
                     process.kill()
                 process.wait()
                 capture.release()
-        if any(stream["codec_type"] == "audio" for stream in info["streams"]) and options.get("sourceAudio", "mixed") != "muted":
+        if has_audio:
             audio_graph = folder / f"shot-{index:05d}-audio.txt"
             audio_graph.write_text(_audio_filter(plan["knots"]), encoding="utf-8")
             run(["ffmpeg", "-y", "-v", "error", "-i", str(silent), "-ss", str(clip.source_start),

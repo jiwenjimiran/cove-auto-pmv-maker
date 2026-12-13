@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlparse
 
 from engine import audio_duration, beat_grid, choose_format, edit_plan, layout_modes, mix_audio, output_stem, prepare_audio, reserve_output, sanitize
 from creative_edit import FEATURES, enabled, direct, prepare_creative_clips
+import overdrive
 from transition_edit import TRANSITIONS, prepare_transitions
 from media_compat import needs_reencode, prepare_resolve_clips
 from resolve_adapter import VALIDATION, VALIDATION_SCHEMA, connect, select_render_profile
@@ -317,7 +318,10 @@ def check_render_codec(payload):
         manager = resolve.GetProjectManager()
         current = manager.GetCurrentProject()
         temporary_name = None
-        if current is None:
+        # At cold start Resolve 21 can return a placeholder project whose
+        # render format is "unknown". It lists codecs but rejects all of them.
+        if current is None or ((current.GetCurrentRenderFormatAndCodec() or {}).get("format") == "unknown"
+                               and not current.GetTimelineCount()):
             temporary_name = f"PMV_Codec_Check_{uuid.uuid4().hex[:10]}"
             current = manager.CreateProject(temporary_name)
             if current is None:
@@ -434,6 +438,17 @@ def run_resolve_worker(clips, audio_path, output_path, width, height, fps, optio
         process.stderr.close()
 
 
+def check_before_animation(skip_checks):
+    """Catch startup failures before expensive work without waiting on another render."""
+    status = health_snapshot(allow_launch=True)
+    if status.get("busy"):
+        return
+    if not status["ok"]:
+        raise RuntimeError(status["error"])
+    if not skip_checks and not status.get("validated"):
+        raise RuntimeError("Run the Resolve compatibility check for this companion and Resolve version first")
+
+
 def do_job(job_id, payload):
     global RESOLVE_STATUS
     state = JOBS[job_id]
@@ -457,6 +472,8 @@ def do_job(job_id, payload):
                 state.update(state="running", stage="preparing")
                 update(1, "Checking media paths")
                 sources = preflight(payload)
+                update(2, "Checking Resolve availability before animation")
+                check_before_animation(bool(payload.get("skipSetupChecks")))
                 options = payload.get("options") or {}
                 options["layout"] = options.get("layout", "full-screen")
                 modes = layout_modes(options)
@@ -472,6 +489,10 @@ def do_job(job_id, payload):
                     raise ValueError("Song trim must leave at least two seconds")
                 update(12, "Analyzing beats and phrases")
                 beats = beat_grid(song, trim_start, trim_end, cancelled, options.get("beatsPerBar", "auto"))
+                if options.get("style") == "overdrive":
+                    beats = overdrive.align_beats(beats)
+                    log_job_event(state, f"Overdrive: {len(getattr(beats, 'transients', ()))} attacks, "
+                                         f"{len(getattr(beats, 'phrases', ()))} phrase changes")
                 update(25, f"Finding usable footage in {len(sources)} eligible videos")
                 from advanced_edit import edit_plan as advanced_plan
                 from layout_edit import edit_plan as layout_plan
@@ -480,7 +501,7 @@ def do_job(job_id, payload):
                                 face_references(payload.get("references") or []),
                                 lambda message: log_job_event(state, message))
                 plans = []
-                if any(enabled(options, key) for key in FEATURES if key != "automaticPacing" and key not in TRANSITIONS):
+                if any(enabled(options, key) for key in FEATURES if key != "automaticPacing" and key not in TRANSITIONS + overdrive.WIPES):
                     clips, plans = direct(clips, beats, options, cancelled, update)
                 if cancelled.is_set():
                     raise InterruptedError("Cancelled")
@@ -526,7 +547,9 @@ def do_job(job_id, payload):
                 resolve_clips = [*resolve_clips, *overlays]
                 effect_counts = {}
                 for plan in plans:
-                    for effect in (plan.get("dominant"), plan.get("look"), "highlightBloom" if plan.get("bloom") else None):
+                    for effect in (plan.get("dominant"), plan.get("look"), "highlightBloom" if plan.get("bloom") else None,
+                                   "phraseGrades" if plan.get("grade") else None,
+                                   *(event["effect"] for event in plan.get("events", ()))):
                         if effect:
                             effect_counts[effect] = effect_counts.get(effect, 0) + 1
                 for transition in transitions:

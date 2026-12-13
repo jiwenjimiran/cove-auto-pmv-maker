@@ -57,12 +57,15 @@ export function openPmv(_action, payload) {
   return { cancelled: true };
 }
 
+const styleNames = { overdrive: "Overdrive", "rhythmic-polish": "Rhythmic polish", "high-energy": "High energy", cinematic: "Cinematic" };
 const styleHelp = {
+  overdrive: "Cuts follow the drums. Color shifts with each phrase, and drops trigger layered motion and effects.",
   "rhythmic-polish": "Beat-driven cuts, visible motion, and expressive transitions.",
   "high-energy": "Fast cuts, stacked impact effects, and punchy transitions.",
   cinematic: "Longer shots and softer pacing."
 };
 const stylePresets = {
+  overdrive: { motionIntensityMin: 0.15, motionIntensityMax: 0.35, transitionIntensityMin: 0.15, transitionIntensityMax: 0.35, flashIntensityMin: 0, flashIntensityMax: 0, glitchIntensityMin: 0, glitchIntensityMax: 0 },
   "rhythmic-polish": { motionIntensityMin: 0.15, motionIntensityMax: 0.35, transitionIntensityMin: 0.15, transitionIntensityMax: 0.35, flashIntensityMin: 0, flashIntensityMax: 0, glitchIntensityMin: 0, glitchIntensityMax: 0 },
   "high-energy": { motionIntensityMin: 0.5, motionIntensityMax: 0.8, transitionIntensityMin: 0.2, transitionIntensityMax: 0.5, flashIntensityMin: 0.2, flashIntensityMax: 0.45, glitchIntensityMin: 0.15, glitchIntensityMax: 0.35 },
   cinematic: { motionIntensityMin: 0.1, motionIntensityMax: 0.3, transitionIntensityMin: 0.35, transitionIntensityMax: 0.65, flashIntensityMin: 0, flashIntensityMax: 0, glitchIntensityMin: 0, glitchIntensityMax: 0 }
@@ -81,7 +84,7 @@ const optionHelp = {
   cycleLongerClipIntoSegments: "Reuse different parts of a longer scene when returning to a video.",
   rotatedClipLengthSeconds: "Maximum source window retained for later excerpts.",
   beatsPerBar: "Auto estimates the song's meter. Set 3, 4, or 6 if needed.",
-  style: "Applies a starting set of motion, transition, flash, glitch, and color controls. You can change them below.",
+  style: "Choose how the edit follows the song. Overdrive adds its own filters and transitions under Automatic effects.",
   sourceAudio: "None uses only the song. Some adds brief clip audio on automatic beat accents. All includes audio throughout every clip. The song level stays constant.",
   pacing: "Sets the slowest and fastest cutting pace. The editor moves within this range as beat spacing changes.",
   beatAdherence: "Higher values move cuts closer to detected song beats and phrase points.",
@@ -205,6 +208,23 @@ function FolderPicker({ kind, current, onChoose, onClose }) {
   </div>;
 }
 
+const overdriveSections = [
+  ["phraseGrades", "Phrase colors", "Six color grades shift at musical phrase and section boundaries."],
+  ["bassWarp", "Bass ripple", "Send a pressure wave out from the subject."],
+  ["punchSequence", "Triple punch", "Step closer three times, then snap back to the original framing."],
+  ["prismEdges", "Prism edges", "Refract red and blue at the edges while keeping the center sharp."],
+  ["signalBreak", "Signal tear", "Offset narrow strips of the current and previous frames."],
+  ["echoPanels", "Echo panels", "Carry delayed slices of the shot into the side panels."],
+  ["sliceMirror", "Mirror folds", "Fold the edges inward while leaving the center visible."],
+  ["inkPrint", "Ink print", "Briefly switch to a warm or cool poster palette with ink outlines."],
+  ["neonContours", "Neon contours", "Trace motion with cyan and magenta edges."],
+  ["whipPan", "Whip pan", "Sweep between shots with a horizontal blur at peak speed."],
+  ["spinCut", "Spin cut", "Twist into the next shot with a fast zoom and shutter blur."],
+  ["lumaReveal", "Luma reveal", "Reveal the next clip through the bright areas of the outgoing shot."],
+  ["splitShutter", "Split shutter", "Five staggered strips slide in opposite directions."],
+  ["tunnelCut", "Tunnel cut", "Fly through nested frames into the next shot."]
+];
+
 const effectSections = [
   ["slideTransitions", "Slide transitions", "Two shots slide past each other with eased movement and motion blur."],
   ["zoomTransitions", "Zoom transitions", "Fast 2\u00d7 zooms with radial motion blur centered on the cut."],
@@ -233,14 +253,24 @@ const effectSections = [
   ["colorPolish", "Color polish", "Match exposure from the selected shot and apply gentle consistent contrast."]
 ];
 
+function effectGroups(style) {
+  return style === "overdrive"
+    ? [["Overdrive · Shot effects", overdriveSections.slice(0, 9)], ["Overdrive · Transitions", overdriveSections.slice(9)], ["Shared effects", effectSections]]
+    : [["", effectSections]];
+}
+
+function enabledEffectCount(options) {
+  return effectGroups(options.style).flatMap(([, rows]) => rows).filter(([key]) => options[key] !== false).length;
+}
+
 const defaultOptions = {
-  ...Object.fromEntries(effectSections.map(([key]) => [key, !["videoCall", "skyReplacement"].includes(key)])), effectIntensity: "bold", previewSeconds: null,
+  ...Object.fromEntries([...overdriveSections, ...effectSections].map(([key]) => [key, !["videoCall", "skyReplacement"].includes(key)])), effectIntensity: "bold", previewSeconds: null,
   layout: "full-screen", layoutModes: [], useVerticalVideosOnly: false, selectionMode: "face", segmentMode: "exclude", segmentTagIds: [], keepFaceCentered: true,
   matchSelectedPerformers: true, faceSimilarityThreshold: 0.55, mirrorRepeatedSource: true,
   sampledClipsProgress: true, minimumTimestampSeconds: 0, endBufferSeconds: 0,
   cycleLongerClipIntoSegments: true, rotatedClipLengthSeconds: 30, beatsPerBar: "auto",
-  style: "rhythmic-polish", sourceAudio: "mixed", pacingMin: 0.4, pacingMax: 0.7,
-  beatAdherence: 0.95, minClipSeconds: 1, maxClipSeconds: 5, sourceDiversity: 0.8,
+  style: "overdrive", sourceAudio: "mixed", pacingMin: 0.4, pacingMax: 0.7,
+  beatAdherence: 0.95, minClipSeconds: 0.5, maxClipSeconds: 5, sourceDiversity: 0.8,
   transitionFamilies: ["cut", "dissolve"], transitionIntensityMin: 0.15, transitionIntensityMax: 0.35,
   motionIntensityMin: 0.15, motionIntensityMax: 0.35, flashIntensityMin: 0, flashIntensityMax: 0,
   glitchIntensityMin: 0, glitchIntensityMax: 0, colorTreatment: "natural", songTrimStart: null,
@@ -387,16 +417,22 @@ function OptionForm({ options, setOptions, portraitFaceControls = null }) {
     </div>{needsFaceReferences(options) && portraitFaceControls}</fieldset>}
     <div className="pmv-form-heading"><h5>Creative direction</h5><span>02</span></div>
     <div className="pmv-grid">
-      <Control label="Style" help={optionHelp.style}>{id => <><select id={id} value={options.style} onChange={e => setOptions(current => ({ ...current, style: e.target.value, ...stylePresets[e.target.value] }))}>{Object.keys(styleHelp).map(x => <option key={x} value={x}>{x.replaceAll("-", " ")}</option>)}</select><small>{styleHelp[options.style]}</small></>}</Control>
+      <Control label="Style" help={optionHelp.style}>{id => <><select id={id} value={options.style} onChange={e => setOptions(current => ({ ...current, style: e.target.value, ...stylePresets[e.target.value] }))}>{Object.keys(styleHelp).map(x => <option key={x} value={x}>{styleNames[x]}</option>)}</select><small>{styleHelp[options.style]}</small></>}</Control>
 
 
     </div>
     <Control label="Effect strength" help="One overall level for motion and effects. Timing and combinations follow the song automatically.">{id => <select id={id} value={options.effectIntensity || "bold"} onChange={e => set("effectIntensity", e.target.value)}><option value="subtle">Subtle</option><option value="bold">Bold</option><option value="max">Max</option></select>}</Control>
     <Control label="Audio mode" help={optionHelp.sourceAudio}>{id => <select id={id} value={options.sourceAudio} onChange={e => set("sourceAudio", e.target.value)}><option value="muted">None · song only</option><option value="mixed">Some · automatic accents</option><option value="all">All · every clip</option></select>}</Control>
     <Control label="Length" help="Use a short comparison preview before rendering the full song.">{id => <select id={id} value={options.previewSeconds || ""} onChange={e => set("previewSeconds", e.target.value ? 25 : null)}><option value="">Full song</option><option value="25">25-second comparison preview</option></select>}</Control>
-    <details className="pmv-advanced"><summary>Automatic effects · {effectSections.filter(([key]) => options[key] !== false).length} enabled</summary>
+    <details className="pmv-advanced"><summary>Automatic effects · {enabledEffectCount(options)} enabled</summary>
       <p>Timing, strength, and combinations are automatic. Uncheck any section to leave it out.</p>
-      <div className="pmv-checkbox-grid">{effectSections.map(([key, label, help]) => <Control key={key} label={label} help={help} className="pmv-toggle">{id => <input id={id} type="checkbox" checked={options[key] !== false} onChange={e => set(key, e.target.checked)} />}</Control>)}</div>
+      {effectGroups(options.style).map(([title, rows]) => <div key={title}>
+        {title && <div className="pmv-form-heading"><h5>{title}</h5><span>{rows.length}</span></div>}
+        <div className="pmv-checkbox-grid">{rows.map(([key, label, help]) =>
+          <Control key={key} label={label} help={help} className="pmv-toggle">
+            {id => <input id={id} type="checkbox" checked={options[key] !== false} onChange={e => set(key, e.target.checked)} />}
+          </Control>)}</div>
+      </div>)}
     </details>
     <details className="pmv-advanced"><summary>Advanced edit controls</summary><div className="pmv-grid">
       <Control label="Render codec" help={optionHelp.outputCodec}>{id => <select id={id} value={options.outputCodec || "av1"} onChange={e => set("outputCodec", e.target.value)}><option value="h264">H.264 MP4</option><option value="h265">H.265 MP4</option><option value="av1">AV1 MP4</option></select>}</Control>
@@ -796,7 +832,7 @@ function PmvDialog({ context, close }) {
       <Control label="Version name (optional)" help="Included in the output filename alongside the order number and version index.">{id => <input id={id} value={variantName} maxLength={80} placeholder={options.style} onChange={e => setVariantName(e.target.value)} />}</Control>
       <button type="button" disabled={busy || uploading || (cart.length >= 20 && editing === null) || !audioReady || !segmentsReady || !preview?.canCreate} onClick={addOrder}>{editing === null ? "Add order to cart" : "Save version changes"}</button>
       {cart.map((line, index) => <div className="pmv-cart-line" key={index}>
-        <div><strong>{index + 1}. {line.name}</strong><small>{line.songName} · {(line.options.layoutModes?.length ? line.options.layoutModes : ["full-screen"]).join(" + ")} · {line.options.previewSeconds ? "25 sec" : "full song"} · {effectSections.filter(([key]) => line.options[key] !== false).length} effects · audio: {{ muted: "None", mixed: "Some", all: "All" }[line.options.sourceAudio] || "Some"}</small></div>
+        <div><strong>{index + 1}. {line.name}</strong><small>{line.songName} · {(line.options.layoutModes?.length ? line.options.layoutModes : ["full-screen"]).join(" + ")} · {line.options.previewSeconds ? "25 sec" : "full song"} · {styleNames[line.options.style]} · {line.options.effectIntensity || "bold"} · {enabledEffectCount(line.options)} effects · audio: {{ muted: "None", mixed: "Some", all: "All" }[line.options.sourceAudio] || "Some"}</small></div>
         <button type="button" disabled={busy} onClick={() => editOrder(index)}>Edit</button>
         <button type="button" disabled={busy} onClick={() => removeOrder(index)}>Remove</button>
       </div>)}

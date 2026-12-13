@@ -125,7 +125,9 @@ class TimelinePropertyTests(unittest.TestCase):
         self.assertNotEqual(start, round(14.71 * 30))
 
     def test_source_range_stays_inside_last_frame(self):
-        self.assertEqual(source_frame_range(9, 0, 1, 24, 240), (216, 239))
+        self.assertEqual(source_frame_range(9, 0, 1, 24, 240), (216, 240))
+        self.assertEqual(source_frame_range(0, 0, 1, 30, 30), (0, 30))
+        self.assertEqual(source_frame_range(0, 0, .1 + .2, 30, 300), (0, 9))
         with self.assertRaisesRegex(ValueError, "outside the video"):
             source_frame_range(10, 0, 1, 24, 240)
 

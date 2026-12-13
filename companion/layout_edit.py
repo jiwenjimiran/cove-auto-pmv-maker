@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import replace
 
 from advanced_edit import clock_time
+from overdrive import musical_cuts
 from engine import Clip, choose_format, layout_modes
 from source_picker import SourceCursor, permitted_ranges
 
@@ -34,7 +35,7 @@ def _phase_events(start, end, role, beats, bars, phrases, options, opening):
     last = {pane: start for pane in events[start]}
     intro_end = start
     if opening and count > 1:
-        cadence = beats[1:-1] if options.get("style") == "high-energy" else bars
+        cadence = beats[1:-1] if options.get("style") in ("high-energy", "overdrive") else bars
         additions = [float(t) for t in cadence if start < t < end - minimum][:count - 1]
         if len(additions) < count - 1:
             raise ValueError(f"Song is too short to fill the {role} opening before its next layout change")
@@ -42,9 +43,10 @@ def _phase_events(start, end, role, beats, bars, phrases, options, opening):
             events.setdefault(at, set()).add(pane)
             last[pane] = at
         intro_end = additions[-1]
-    cadence = beats[1:-1] if count == 1 and options.get("style") == "high-energy" else bars
+    cadence = beats[1:-1] if count == 1 and options.get("style") in ("high-energy", "overdrive") else bars
     if options.get("automaticPacing", True) and hasattr(beats, "edit_beats"):
-        cadence = sorted(set(cadence) | set(beats.edit_beats(minimum)))
+        extra = musical_cuts(beats, options, minimum)
+        cadence = extra if options.get("style") == "overdrive" else sorted(set(cadence) | set(extra))
     turn = 0
     for at in sorted(set(float(t) for t in cadence) | (set(phrases) if count > 1 else set())):
         if at <= intro_end + 0.001 or at >= end - minimum or at <= start:
@@ -116,7 +118,7 @@ def edit_plan(sources, beats, options, layout, cancel=None, progress=None, refer
     multi_modes = [mode for mode in modes if mode != "full-screen"]
     sequence = ([role for mode in multi_modes for role in (mode, "full-screen")]
                 if "full-screen" in modes and multi_modes else modes)
-    opening_cadence = beats[1:-1] if options.get("style") == "high-energy" else bars
+    opening_cadence = beats[1:-1] if options.get("style") in ("high-energy", "overdrive") else bars
     needed = {"grid": 3, "three-pane": 2, "full-screen": 0}[sequence[0]]
     opening_times = [float(t) for t in opening_cadence if 0 < t < duration][:needed]
     if len(opening_times) < needed:

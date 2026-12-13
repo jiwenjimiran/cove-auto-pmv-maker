@@ -6,12 +6,14 @@ not change the timeline length, and work across grids and portrait layouts.
 from collections import OrderedDict
 from pathlib import Path
 import math
+import random
 import subprocess
 import threading
 
 import cv2
 import numpy as np
 
+import overdrive
 from creative_pixels import affine_motion, ease, interpolate, optical_flow_pair
 from engine import Clip, layout_modes
 
@@ -20,25 +22,45 @@ TRANSITIONS = ("slideTransitions", "zoomTransitions", "shakeTransitions", "blurT
 
 def plan_transitions(clips, beats, options, fps):
     families = [name for name in TRANSITIONS if options.get(name, True) is not False]
+    intense = options.get("style") == "overdrive"
+    if intense:
+        families.extend(key for key in overdrive.WIPES if overdrive.active(options, key))
+        score = overdrive.Score(beats)
+        rng = random.Random(int(options.get("randomSeed") or 0))
+        recent = []
     if not families:
         return []
     cuts = sorted({round(clip.record_start * fps) / fps for clip in clips if not clip.underlay and clip.record_start > 0})
     strength = {"subtle": .5, "bold": 1.0, "max": 1.3}.get(options.get("effectIntensity", "bold"), 1.0)
     style = options.get("style", "rhythmic-polish")
     plans, last_end = [], -1
+    total = max((round((c.record_start + c.duration) * fps) for c in clips), default=0)
     for serial, cut in enumerate(cuts):
         if style == "cinematic" and serial % 2:
             continue
-        before = [c for c in clips if c.record_start < cut - 1e-5 and c.record_start + c.duration >= cut - 1 / fps]
-        after = [c for c in clips if abs(c.record_start - cut) < 1 / fps]
+        frame = round(cut * fps)
+        before = [c for c in clips if round(c.record_start * fps) < frame <= round((c.record_start + c.duration) * fps)]
+        after = [c for c in clips if round(c.record_start * fps) == frame]
         if not before or not after:
             continue
-        family = families[len(plans) % len(families)]
+        family = (overdrive.transition_choice(score, cut, families, recent, rng) if intense
+                  else families[len(plans) % len(families)])
+        if family is None:
+            continue
         span = {"slideTransitions": .46, "zoomTransitions": 8 / 30, "shakeTransitions": .4,
-                "blurTransitions": .72, "smoothMorph": .36}[family]
+                "blurTransitions": .72, "smoothMorph": .36, "whipPan": .29, "splitShutter": .34,
+                "lumaReveal": .42, "spinCut": .32, "tunnelCut": .39}[family]
+        if intense:
+            span = min(span, score.step * (.62 if score.section(cut) == "drive" else .84))
         span = min(span, min(c.duration for c in before + after) * .7)
         count = max(4, round(span * fps))
-        start = round(cut * fps) - count // 2
+        # Avoid covering a neighboring cut (including staggered cell changes).
+        left = frame - (round(cuts[serial-1] * fps) if serial else 0)
+        right = (round(cuts[serial+1] * fps) if serial + 1 < len(cuts) else total) - frame
+        count = min(count, 2 * min(left, right))
+        if count < 4:
+            continue
+        start = frame - count // 2
         end = start + count
         if start / fps < last_end + 1 / fps or start < 0:
             continue
@@ -158,16 +180,18 @@ def transition_frame(outgoing, incoming, fraction, plan, flows=None):
     p = ease(fraction)
     power = math.sin(math.pi * fraction) ** 2
     family, strength = plan["family"], plan["strength"]
+    if family in overdrive.WIPES:
+        return overdrive.wipe(outgoing, incoming, fraction, plan)
     if family == "slideTransitions":
         # Two complete shots share a moving boundary; integrate its movement
         # over the shutter for the tutorial's eased, motion-blurred slide.
         total = np.zeros_like(outgoing, np.float32)
+        pair = np.vstack((outgoing, incoming)) if plan["direction"] > 0 else np.vstack((incoming, outgoing))
         for dt in np.linspace(-.025, .025, 5):
             pos = round(ease(fraction + dt) * h)
-            pair = np.vstack((outgoing, incoming)) if plan["direction"] > 0 else np.vstack((incoming, outgoing))
             top = pos if plan["direction"] > 0 else h - pos
-            total += pair[top:top + h] / 5
-        return np.uint8(np.clip(total, 0, 255))
+            cv2.accumulate(pair[top:top + h], total)
+        return cv2.convertScaleAbs(total, alpha=.2)
     if family == "smoothMorph":
         return interpolate(outgoing, incoming, p, flows)
     mixed = cv2.addWeighted(outgoing, 1 - p, incoming, p, 0)
@@ -239,10 +263,10 @@ def prepare_transitions(clips, beats, options, folder, width, height, fps, cance
             # Snapshots choose the shots on either side; frame reads still move
             # through each selected shot and clamp only the short extra handle.
             before, after = cut - .5 / fps, cut + .5 / fps
-            outgoing = compose_scene(clips, before, before, width, height, options, reader)
-            incoming = compose_scene(clips, after, after, width, height, options, reader)
             flows = None
             if plan['family'] == 'smoothMorph':
+                outgoing = compose_scene(clips, before, before, width, height, options, reader)
+                incoming = compose_scene(clips, after, after, width, height, options, reader)
                 if not morph_compatible(outgoing, incoming):
                     # Respect switches: if only morphs were requested, leave a
                     # clean cut rather than secretly enabling another effect.

@@ -36,7 +36,7 @@ public sealed class PmvMakerExtension : IExtension, IUIExtension, IApiExtension,
 
     public string Id => ExtensionId;
     public string Name => "Auto PMV Maker";
-    public string Version => "0.3.2";
+    public string Version => "0.4.0";
     public string? Description => "Song-led DaVinci Resolve Studio PMVs for Cove.";
     public string? Author => "jiwenji";
     public string? Url => null;
@@ -498,7 +498,7 @@ public sealed class PmvMakerExtension : IExtension, IUIExtension, IApiExtension,
             return "Choose None, Some, or All for audio mode.";
         if (options.PreviewSeconds is not null and not 25)
             return "Preview length must be 25 seconds or full song.";
-        if (options.Style is not ("cinematic" or "rhythmic-polish" or "high-energy"))
+        if (options.Style is not ("overdrive" or "cinematic" or "rhythmic-polish" or "high-energy"))
             return "Choose a supported editing style.";
         if (options.LayoutModes is null || options.LayoutModes.Any(mode => mode is not ("grid" or "three-pane" or "full-screen"))
             || options.LayoutModes.Distinct().Count() != options.LayoutModes.Length)

@@ -23,6 +23,17 @@ The Resolve render and compatibility checks have been exercised with Studio 21.1
 
 ## Current implementation notes
 
+### 0.4.0 — Overdrive
+
+Choose **Create PMV → Style → Overdrive**. Pick a song and leave **Effect strength** on **Bold**, or try **Max** for a harder hit. Add both versions to the cart with the 25-second preview to compare. New setups default to Overdrive with a 0.5-second clip minimum. Saved styles and clip limits remain in force. Set the style in **Job defaults** to use it for future orders.
+
+- The director listens for bass, midrange and treble attacks, including fills between beats. It varies the cut rate, lets quieter passages breathe, and layers short accents inside a shot. Repeated beats rotate through different treatments. In a grid or triple layout, one pane takes a given hit.
+- **Automatic effects** exposes nine Overdrive shot switches. Six phrase palettes share the Phrase colors switch. The other eight are Bass ripple, Triple punch, Prism edges, Signal tear, Echo panels, Mirror folds, Ink print and Neon contours.
+- Five new full-composition transitions join the existing set. Whip pan, Spin cut, Luma reveal, Split shutter and Tunnel cut respect the surrounding clip lengths. The softer glow, bokeh and anamorphic flares from 0.3.2 remain in place.
+- The companion bakes the shot and transition media before Resolve Studio assembles the timeline and renders the final video. Save project keeps these media with the exported project. The settings receipt includes per-shot accent times relative to each clip, frequency bands, sections, grades and transition timings. Music analysis estimates these cues, so results vary by track.
+- Resolve exports now include the final video and audio frame. A temporary project handles encoder checks when the initial Project Manager has no usable render settings.
+- The companion checks Resolve before animation when the renderer is idle, skips that early check during an active render, and verifies the connection at render time. If a Resolve update dialog blocks startup, dismiss it and check the connection again. Color curves are cached per shot, camera and light blending use OpenCV, and muted or unused source audio skips stretching.
+
 ### 0.3.2 — gentler glow, flares, and swirly bokeh
 
 Cinematic glow, anamorphic flares (the blue horizontal streaks), and swirly background bokeh now blend at **20% of their previous contribution**: about an 80% reduction. Blending back the original image preserves detail even when highlights would otherwise saturate, and reduces the entire bokeh treatment rather than only shrinking its swirl radius. The change applies at every strength setting, including existing saved settings and cart versions, without new configuration. Subject protection, effect timing, other effects, transitions, and the overlapping pipeline retain their existing behavior. Previously rendered files are not modified.

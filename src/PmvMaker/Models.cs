@@ -32,6 +32,20 @@ public sealed class PmvSettings
 public sealed class PmvOptions
 {
     public string EffectIntensity { get; set; } = "bold";
+    public bool PhraseGrades { get; set; } = true;
+    public bool BassWarp { get; set; } = true;
+    public bool PunchSequence { get; set; } = true;
+    public bool PrismEdges { get; set; } = true;
+    public bool SignalBreak { get; set; } = true;
+    public bool EchoPanels { get; set; } = true;
+    public bool SliceMirror { get; set; } = true;
+    public bool InkPrint { get; set; } = true;
+    public bool NeonContours { get; set; } = true;
+    public bool WhipPan { get; set; } = true;
+    public bool SpinCut { get; set; } = true;
+    public bool LumaReveal { get; set; } = true;
+    public bool SplitShutter { get; set; } = true;
+    public bool TunnelCut { get; set; } = true;
     public bool SlideTransitions { get; set; } = true;
     public bool ZoomTransitions { get; set; } = true;
     public bool ShakeTransitions { get; set; } = true;
@@ -76,12 +90,12 @@ public sealed class PmvOptions
     public bool CycleLongerClipIntoSegments { get; set; } = true;
     public double RotatedClipLengthSeconds { get; set; } = 30;
     public string BeatsPerBar { get; set; } = "auto";
-    public string Style { get; set; } = "rhythmic-polish";
+    public string Style { get; set; } = "overdrive";
     public string SourceAudio { get; set; } = "mixed";
     public double PacingMin { get; set; } = 0.4;
     public double PacingMax { get; set; } = 0.7;
     public double BeatAdherence { get; set; } = 0.95;
-    public double MinClipSeconds { get; set; } = 1.0;
+    public double MinClipSeconds { get; set; } = 0.5;
     public double MaxClipSeconds { get; set; } = 5.0;
     public double SourceDiversity { get; set; } = 0.8;
     public string[] TransitionFamilies { get; set; } = ["cut", "dissolve"];

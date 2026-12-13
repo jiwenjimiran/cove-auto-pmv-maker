@@ -304,6 +304,17 @@ try
     if (Math.Abs(progressValues.Values[0] - 0.075) > 0.00001 || progressValues.Values[1] != progressValues.Values[0] || progressValues.Values[2] != 0.5)
         throw new Exception("Preparation/render progress must occupy non-overlapping parts of the order.");
     Console.WriteLine("Queue acceptance, retry deduplication, preparation cancellation, per-version failures, source caching, and progress passed.");
+    var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+    var initial = new PmvOptions();
+    if (initial.Style != "overdrive" || initial.MinClipSeconds != .5)
+        throw new Exception("New jobs should use Overdrive with a half-second clip minimum.");
+    var switches = new[] { "phraseGrades", "bassWarp", "punchSequence", "prismEdges", "signalBreak", "echoPanels", "sliceMirror", "inkPrint", "neonContours", "whipPan", "spinCut", "lumaReveal", "splitShutter", "tunnelCut" };
+    var saved = JsonSerializer.SerializeToElement(initial, web);
+    var disabled = switches.ToDictionary(key => key, _ => false);
+    var restored = JsonSerializer.Deserialize<PmvOptions>(JsonSerializer.Serialize(disabled), web)!;
+    var changed = JsonSerializer.SerializeToElement(restored, web);
+    if (switches.Any(key => !saved.GetProperty(key).GetBoolean() || changed.GetProperty(key).GetBoolean()))
+        throw new Exception("Every Overdrive switch must round-trip through the Cove settings API.");
     var expressive = JsonSerializer.Deserialize<PmvOptions>("{\"slideTransitions\":false,\"swirlyBokeh\":false,\"effectIntensity\":\"max\"}", new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
     if (expressive.SlideTransitions || expressive.SwirlyBokeh || !expressive.ZoomTransitions
         || !expressive.SuperSlowMotion || expressive.VideoCall || expressive.SkyReplacement || expressive.EffectIntensity != "max")

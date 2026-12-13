@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from dataclasses import replace
 
+from overdrive import musical_cuts
 from engine import Clip, choose_format
 from source_picker import SourceCursor
 
@@ -31,8 +32,12 @@ def edit_plan(sources, beats, options, layout, cancel=None, progress=None, refer
     if options.get("automaticPacing", True):
         phrase_times = sorted(set(phrase_times) | {t for t in getattr(beats, "sections", ()) if minimum <= t < duration - minimum})
         if hasattr(beats, "edit_beats"):
-            bar_times = sorted(set(bar_times) | set(beats.edit_beats(minimum)))
-    if not bar_times:
+            extra = musical_cuts(beats, options, minimum)
+            if options.get("style") == "overdrive":
+                bar_times = extra
+            else:
+                bar_times = sorted(set(bar_times) | set(extra))
+    if not bar_times and options.get("style") != "overdrive":
         meter = int(options.get("beatsPerBar")) if str(options.get("beatsPerBar")) in ("3", "4", "6") else 4
         bar_times = [float(t) for t in beats[meter:-1:meter]]
     events = [(0.0, tuple(range(panes)))]
@@ -43,6 +48,9 @@ def edit_plan(sources, beats, options, layout, cancel=None, progress=None, refer
             continue
         phrase = any(abs(t - p) < 0.08 for p in phrase_times)
         due = [p for p in range(panes) if t - last_cut[p] >= maximum - 0.001]
+        if (not phrase and options.get("style") == "overdrive" and options.get("automaticPacing", True)
+                and any(0 < p - t < minimum for p in phrase_times)):
+            continue
         if phrase and all(t - last >= minimum for last in last_cut):
             changed = list(range(panes))
         else:

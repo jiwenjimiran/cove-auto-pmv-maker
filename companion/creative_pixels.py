@@ -17,16 +17,25 @@ def ease(value):
 
 
 def screen(base, light, amount):
-    a = base.astype(np.float32) / 255
-    b = np.clip(light.astype(np.float32) / 255 * amount, 0, .95)
-    return np.uint8(np.clip(1 - (1 - a) * (1 - b), 0, 1) * 255)
+    # Screen adds light only in the available headroom. Keep the blend
+    # in OpenCV to avoid multiple full-resolution floating-point copies.
+    scaled = cv2.convertScaleAbs(light, alpha=amount)
+    cv2.threshold(scaled, 242, 242, cv2.THRESH_TRUNC, dst=scaled)
+    lift = cv2.multiply(cv2.bitwise_not(base), scaled, scale=1 / 255)
+    return cv2.add(base, lift)
+
+
+@lru_cache(maxsize=8)
+def _highlight_curve(threshold):
+    y = np.arange(256, dtype=np.float32) / 255
+    knee = np.clip((y - threshold + .12) / .24, 0, 1)
+    return knee * knee * (3 - 2 * knee)
 
 
 def highlights(frame, threshold=.50):
-    values = frame.astype(np.float32) / 255
-    luma = cv2.cvtColor(values, cv2.COLOR_BGR2GRAY)
-    knee = np.clip((luma - threshold + .12) / .24, 0, 1)
-    return values * (knee * knee * (3 - 2 * knee))[..., None] * 255
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    mask = cv2.LUT(gray, _highlight_curve(threshold))
+    return cv2.multiply(frame, cv2.merge((mask, mask, mask)), dtype=cv2.CV_32F)
 
 
 def soften_look(frame, treated):
@@ -105,8 +114,9 @@ def swirly_bokeh(frame, mask, amount=1.0):
         angle = offset * .28 * amount * np.minimum(1, radius * 2)
         xx = cx + dx * np.cos(angle) - dy * np.sin(angle)
         yy = cy + dx * np.sin(angle) + dy * np.cos(angle)
-        blurred += cv2.remap(small, xx.astype(np.float32), yy.astype(np.float32), cv2.INTER_LINEAR,
-                             borderMode=cv2.BORDER_REFLECT_101) / 9
+        cv2.accumulate(cv2.remap(small, xx.astype(np.float32), yy.astype(np.float32), cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_REFLECT_101), blurred)
+    blurred *= 1 / 9
     blurred = cv2.GaussianBlur(blurred, (0, 0), max(.7, sw * .004 * amount))
     blurred = cv2.resize(blurred, (w, h))
     protected = mask[..., None]
@@ -195,10 +205,15 @@ def interpolate(first, second, fraction, flows=None):
 def affine_motion(frame, transform, at, shutter=1 / 60, samples=5):
     """Integrate the animated camera over a shutter interval, with safe borders."""
     h, w = frame.shape[:2]
+    if samples == 1:
+        zoom, angle, dx, dy, center = transform(max(0, at - shutter / 2))
+        matrix = cv2.getRotationMatrix2D((w * center, h * .5), angle, zoom)
+        matrix[:, 2] += (dx * w, dy * h)
+        return cv2.warpAffine(frame, matrix, (w, h), borderMode=cv2.BORDER_REFLECT_101)
     total = np.zeros_like(frame, np.float32)
     for offset in np.linspace(-shutter / 2, shutter / 2, samples):
         zoom, angle, dx, dy, center = transform(max(0, at + float(offset)))
         matrix = cv2.getRotationMatrix2D((w * center, h * .5), angle, zoom)
         matrix[:, 2] += (dx * w, dy * h)
-        total += cv2.warpAffine(frame, matrix, (w, h), borderMode=cv2.BORDER_REFLECT_101) / samples
-    return np.uint8(np.clip(total, 0, 255))
+        cv2.accumulate(cv2.warpAffine(frame, matrix, (w, h), borderMode=cv2.BORDER_REFLECT_101), total)
+    return cv2.convertScaleAbs(total, alpha=1 / samples)
